@@ -24,6 +24,15 @@ final class AppListCoordinator {
         settingsManager.pinApp(app.persistenceIdentifier, info: info)
     }
 
+    func pinApp(_ app: InstalledApp) {
+        let info = PinnedAppInfo(
+            persistenceIdentifier: app.persistenceIdentifier,
+            displayName: app.name,
+            bundleID: app.bundleID
+        )
+        settingsManager.pinApp(app.persistenceIdentifier, info: info)
+    }
+
     func unpinApp(_ identifier: String) {
         settingsManager.unpinApp(identifier)
     }
@@ -61,8 +70,9 @@ final class AppListCoordinator {
 
     // MARK: - Inactive App Settings (by persistence identifier)
 
+    /// Falls back to the new-app default, which is what the app will start at.
     func getVolumeForInactive(identifier: String) -> Float {
-        settingsManager.getVolume(for: identifier) ?? 1.0
+        settingsManager.getVolume(for: identifier) ?? settingsManager.appSettings.defaultNewAppVolume
     }
 
     func setVolumeForInactive(identifier: String, to volume: Float) {

@@ -445,6 +445,15 @@ final class AudioEngine {
         appListCoordinator.pinApp(app)
     }
 
+    /// Pin an installed app, running or not, so it can be configured before it plays audio.
+    /// Stops ignoring it first: pinned and ignored are mutually exclusive.
+    func pinApp(_ app: InstalledApp) {
+        if isIgnored(identifier: app.persistenceIdentifier) {
+            unignoreApp(app.persistenceIdentifier)
+        }
+        appListCoordinator.pinApp(app)
+    }
+
     /// Unpin an app by its persistence identifier.
     func unpinApp(_ identifier: String) {
         appListCoordinator.unpinApp(identifier)
