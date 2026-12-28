@@ -53,7 +53,7 @@ That's it. Adjust sliders, route audio, and explore EQ from the menu bar.
 ### 🎚 Volume Control
 - **Per-app volume** — Individual sliders and mute for each application
 - **Per-app volume boost** — 2x / 3x / 4x gain presets
-- **Pinned apps** — Keep apps visible in the menu bar even when they're not playing, so you can configure volume, EQ, and routing in advance
+- **Pinned apps** — Keep apps visible in the menu bar even when they're not playing, so you can configure volume, EQ, and routing in advance. In edit mode, **+** pins any installed app without launching it first
 - **Ignore apps** — Completely disengage FineTune from specific apps. Tears down the audio tap so the app returns to normal macOS audio
 - **Scroll-wheel volume** — Hover any slider in the popup, the HUD, or the EQ panel and scroll to adjust.
 

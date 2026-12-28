@@ -73,6 +73,9 @@ struct MenuBarPopupView: View {
     /// collapsed). Mirrors the `expandedRowID` pattern used for per-app EQ.
     @State private var expandedDeviceUID: String?
 
+    /// Whether the installed-app picker popover is open (edit mode only)
+    @State private var showingAppPicker = false
+
     /// Hover state for support link heart animation
     @State private var isSupportHovered = false
 
@@ -184,6 +187,8 @@ struct MenuBarPopupView: View {
             if editing {
                 selectedRow = nil
                 hasKeyboardEngaged = false
+            } else {
+                showingAppPicker = false
             }
             syncNavOrder()
         }
@@ -755,6 +760,9 @@ struct MenuBarPopupView: View {
                     .font(DesignTokens.Typography.caption)
                     .foregroundStyle(DesignTokens.Colors.textTertiary)
             }
+            if isEditingDevicePriority && permission.status == .authorized {
+                addAppButton
+            }
         }
         .padding(.bottom, DesignTokens.Spacing.xs)
 
@@ -766,6 +774,36 @@ struct MenuBarPopupView: View {
             emptyStateView
         } else {
             appsContent(scrollProxy: scrollProxy)
+        }
+    }
+
+    /// Opens the installed-app picker, to pin apps that aren't playing audio.
+    private var addAppButton: some View {
+        Button("Add app", systemImage: "plus") {
+            showingAppPicker = true
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.plain)
+        .font(.system(size: 12))
+        .foregroundStyle(DesignTokens.Colors.interactiveDefault)
+        .frame(
+            minWidth: DesignTokens.Dimensions.minTouchTarget,
+            minHeight: DesignTokens.Dimensions.minTouchTarget
+        )
+        .contentShape(Rectangle())
+        .help("Pin an app that isn't playing")
+        .popover(isPresented: $showingAppPicker, arrowEdge: .bottom) {
+            InstalledAppPicker(
+                isPinned: { audioEngine.isPinned(identifier: $0.persistenceIdentifier) },
+                onTogglePin: { app in
+                    if audioEngine.isPinned(identifier: app.persistenceIdentifier) {
+                        audioEngine.unpinApp(app.persistenceIdentifier)
+                    } else {
+                        audioEngine.pinApp(app)
+                    }
+                },
+                onChooseFromFinder: chooseAppFromFinder
+            )
         }
     }
 
@@ -1196,6 +1234,53 @@ struct MenuBarPopupView: View {
                 }
             }
         }
+    }
+
+    /// The menu-bar popup's own window, even when a popover holds key status.
+    private var popupWindow: NSWindow? {
+        NSApp.windows.first { String(describing: type(of: $0)).contains("FluidMenuBarExtra") }
+    }
+
+    /// Opens a file panel to pin an app stored outside the usual Applications folders,
+    /// then brings the popup back in edit mode, whether an app was picked or not.
+    private func chooseAppFromFinder() {
+        showingAppPicker = false
+        // Dismiss the main popup so the file picker isn't obscured. The key window
+        // here is the picker popover, so the popup has to be looked up by class.
+        popupWindow?.resignKey()
+
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [UTType.application]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        panel.message = "Select an app to pin"
+        panel.prompt = "Pin"
+        NSApp.activate(ignoringOtherApps: true)
+        panel.begin { response in
+            let url = response == .OK ? panel.url : nil
+            Task { @MainActor in
+                if let url {
+                    if let app = InstalledApp(url: url) {
+                        audioEngine.pinApp(app)
+                    } else {
+                        let alert = NSAlert()
+                        alert.messageText = "This app can't be pinned"
+                        alert.informativeText = "FineTune couldn't read its identifier."
+                        alert.runModal()
+                    }
+                }
+                reopenPopupInEditMode()
+            }
+        }
+    }
+
+    private func reopenPopupInEditMode() {
+        // Switching to another app while the panel was open ends edit mode.
+        if !isEditingDevicePriority { toggleDevicePriorityEdit() }
+        // toggle() would close a popup the user already reopened.
+        guard popupWindow?.isVisible != true else { return }
+        MenuBarPopupController().toggle()
     }
 
     // MARK: - Keyboard Navigation
