@@ -29,6 +29,34 @@ final class AudioEngine {
     /// Closure to check if a device is alive. Overridable for testing.
     private let isAliveCheck: (AudioDeviceID) -> Bool
 
+    /// Closure to check if a device is Bluetooth. Overridable for testing.
+    private let isBluetoothCheck: (AudioDeviceID) -> Bool
+
+    /// Pauses or resumes Music when an output device disappears. `nil` in tests that don't need it.
+    private let playbackController: (any MediaPlaybackControlling)?
+
+    /// Tells which headphones sent a pause command. `nil` in tests that don't need it.
+    private let headsetPauseMonitor: (any HeadsetPauseMonitoring)?
+
+    /// Time for a headset pause command to reach Music, in either order of arrival.
+    private static let headsetCommandWindow: TimeInterval = 1
+
+    /// Headphones such as Bose send a pause command 2.5-3.4 s (measured) before they disconnect.
+    private static let headsetPauseWindow: TimeInterval = 5
+
+    /// macOS may change the default output just before the device list refresh reports the disconnect.
+    private static let displacementWindow: TimeInterval = 1
+
+    /// Music may pause by itself just after its output disappears (0.12 s measured, not every time).
+    private static let selfPauseWindow: TimeInterval = 2
+
+    /// Until when a pause must be undone because Music still has a Bluetooth output.
+    private var keepPlayingUntil: Date?
+
+    /// Last default output reported by macOS, and the one it replaced.
+    private var lastSeenDefaultUID: String?
+    private var previousDefault: (deviceUID: String, date: Date)?
+
     /// One-shot HAL listeners for devices that were present but not alive during priority resolution.
     /// Keyed by AudioDeviceID. Each entry holds the device UID, listener block, and a timeout task.
     private var aliveWatchers: [AudioDeviceID: (uid: String, block: AudioObjectPropertyListenerBlock, timeout: Task<Void, Never>)] = [:]
@@ -180,6 +208,9 @@ final class AudioEngine {
         deviceVolumeMonitor: (any DeviceVolumeProviding)? = nil,
         tapFactory: (@MainActor (AudioApp, [String], String?) throws -> any ProcessTapControlling)? = nil,
         isAlive: ((AudioDeviceID) -> Bool)? = nil,
+        isBluetooth: ((AudioDeviceID) -> Bool)? = nil,
+        playbackController: (any MediaPlaybackControlling)? = nil,
+        headsetPauseMonitor: (any HeadsetPauseMonitoring)? = nil,
         startMonitorsAutomatically: Bool = true
     ) {
         self.permission = permission
@@ -189,6 +220,20 @@ final class AudioEngine {
         self.autoEQProfileManager = autoEQProfileManager
         self.volumeState = VolumeState(settingsManager: manager)
         self.isAliveCheck = isAlive ?? { $0.isDeviceAlive() }
+        self.isBluetoothCheck = isBluetooth ?? {
+            let transport = $0.readTransportType()
+            return transport == .bluetooth || transport == .bluetoothLE
+        }
+        if let playbackController {
+            self.playbackController = playbackController
+        } else if startMonitorsAutomatically {
+            let music = MusicPlaybackController()
+            music.start()
+            self.playbackController = music
+        } else {
+            self.playbackController = nil
+        }
+        self.headsetPauseMonitor = headsetPauseMonitor ?? (startMonitorsAutomatically ? HeadsetPauseMonitor() : nil)
 
         // If a custom deviceProvider is given, use it directly.
         // Otherwise create a real AudioDeviceMonitor (needed by DeviceVolumeMonitor and default tap factory).
@@ -281,6 +326,7 @@ final class AudioEngine {
 
                 self.applyPersistedSettings()
                 self.registerNewDevicesInPriority()
+                self.updateHeadsetPauseMonitoring()
                 // Seed the confirmed default from whatever macOS has at startup
                 self.lastConfirmedDefaultUID = self.deviceVolumeMonitor.defaultDeviceUID
                 if manager.appSettings.lockInputDevice {
@@ -388,6 +434,14 @@ final class AudioEngine {
             self?.logger.info("Input device connected: \(deviceName) (\(deviceUID))")
             self?.settingsManager.ensureInputDeviceInPriority(deviceUID)
             self?.handleInputDeviceConnected(deviceUID, name: deviceName)
+        }
+
+        headsetPauseMonitor?.onPauseCommand = { [weak self] deviceUID in
+            self?.handleHeadsetPause(from: deviceUID)
+        }
+
+        playbackController?.onPause = { [weak self] in
+            self?.handlePlaybackPaused()
         }
 
         deviceVolumeMonitor.onDefaultDeviceChanged = { [weak self] newDefaultUID in
@@ -596,6 +650,7 @@ final class AudioEngine {
         stopHealthMonitor()
         processMonitor.stop()
         deviceMonitor.stop()
+        headsetPauseMonitor?.stop()
         for tap in taps.values {
             tap.invalidate()
         }
@@ -1342,8 +1397,93 @@ final class AudioEngine {
         }
     }
 
-    /// Called when device disappears - updates routing and switches taps immediately
-    private func handleDeviceDisconnected(_ deviceUID: String, name deviceName: String) {
+    /// Whether `deviceUID` is the default output, or was until macOS replaced it a moment ago.
+    private func isOrJustWasDefaultOutput(_ deviceUID: String) -> Bool {
+        if deviceUID == deviceVolumeMonitor.defaultDeviceUID { return true }
+        guard let previousDefault, previousDefault.deviceUID == deviceUID else { return false }
+        return Date().timeIntervalSince(previousDefault.date) < Self.displacementWindow
+    }
+
+    /// An app has no tap after a long pause: it then plays on the system default output.
+    private func currentOutputs(of bundleID: String) -> (tap: (any ProcessTapControlling)?, deviceUIDs: [String]) {
+        let tap = taps.values.first { $0.app.bundleID == bundleID }
+        return (tap, tap?.currentDeviceUIDs ?? [deviceVolumeMonitor.defaultDeviceUID].compactMap { $0 })
+    }
+
+    private func isBluetoothOutput(_ deviceUID: String) -> Bool {
+        deviceMonitor.device(for: deviceUID).map { isBluetoothCheck($0.id) } ?? false
+    }
+
+    /// Headset commands only matter when Music can play on another Bluetooth output.
+    private func updateHeadsetPauseMonitoring() {
+        if outputDevices.filter({ isBluetoothCheck($0.id) }).count > 1 {
+            headsetPauseMonitor?.start()
+        } else {
+            headsetPauseMonitor?.stop()
+        }
+    }
+
+    /// Headphones pause Music when they switch off, even if it plays elsewhere: undo it at once
+    /// instead of waiting for the disconnect. When Music plays on them, the pause may be wanted.
+    private func handleHeadsetPause(from deviceUID: String) {
+        guard let playbackController else { return }
+        let outputs = currentOutputs(of: playbackController.bundleID).deviceUIDs
+        let playsElsewhere = !outputs.contains(deviceUID) && outputs.contains(where: isBluetoothOutput)
+        logger.notice("Headset pause command: playsElsewhere=\(playsElsewhere)")
+        guard playsElsewhere else { return }
+
+        let now = Date()
+        keepPlayingUntil = max(keepPlayingUntil ?? now, now.addingTimeInterval(Self.headsetCommandWindow))
+        if let pauseDate = playbackController.lastPauseDate,
+           now.timeIntervalSince(pauseDate) < Self.headsetCommandWindow {
+            playbackController.resume()
+        }
+    }
+
+    /// Keeps Music playing while it still has a Bluetooth output, and pauses it when it loses the last one.
+    /// Must run before the disconnect changes the taps' routing.
+    private func updatePlayback(afterDisconnecting deviceUID: String, fallback: AudioDevice?) {
+        guard let playbackController else { return }
+
+        let (tap, currentUIDs) = currentOutputs(of: playbackController.bundleID)
+        let usesDefaultOutput = tap.map { followsDefault.contains($0.app.id) } ?? true
+
+        let lostOutput = currentUIDs.contains(deviceUID) || (usesDefaultOutput && isOrJustWasDefaultOutput(deviceUID))
+        var nextUIDs = currentUIDs.filter { $0 != deviceUID }
+        let isMulti = tap.map { getDeviceSelectionMode(for: $0.app) == .multi } ?? false
+        if lostOutput, !isMulti || nextUIDs.isEmpty {
+            nextUIDs = fallback.map { [$0.uid] } ?? []
+        }
+        let hasBluetoothOutput = nextUIDs.contains(where: isBluetoothOutput)
+
+        let now = Date()
+        let pauseAge = playbackController.lastPauseDate.map { now.timeIntervalSince($0) }
+        logger.notice("Playback check: hasTap=\(tap != nil) lostOutput=\(lostOutput) hasBluetoothOutput=\(hasBluetoothOutput) pauseAge=\(pauseAge ?? -1)")
+
+        if hasBluetoothOutput {
+            if lostOutput {
+                keepPlayingUntil = now.addingTimeInterval(Self.selfPauseWindow)
+            }
+            // The pause most likely came from the headphones switching off, not from the user.
+            if let pauseAge, pauseAge < Self.headsetPauseWindow {
+                playbackController.resume()
+            }
+        } else if lostOutput {
+            keepPlayingUntil = nil
+            playbackController.pause()
+        }
+    }
+
+    /// Undoes a pause Music did not get from the user: a headset switching off, or Music losing an output.
+    private func handlePlaybackPaused() {
+        guard let keepPlayingUntil, Date() < keepPlayingUntil else { return }
+        logger.notice("Unwanted pause, resuming Music")
+        playbackController?.resume()
+    }
+
+    /// Called when device disappears - updates routing and switches taps immediately.
+    /// Internal so tests can call it without the real Bluetooth refresh of the monitor callback.
+    func handleDeviceDisconnected(_ deviceUID: String, name deviceName: String) {
         // Clean up alive watcher — use UID lookup since device is already removed from monitor
         removeAliveWatcher(forUID: deviceUID)
 
@@ -1354,7 +1494,7 @@ final class AudioEngine {
         }
 
         // Snapshot before async callbacks can update it
-        let wasDefaultOutput = deviceUID == deviceVolumeMonitor.defaultDeviceUID
+        let wasDefaultOutput = isOrJustWasDefaultOutput(deviceUID)
 
         // Use priority-based fallback (resolve checks isDeviceAlive internally)
         let fallbackDevice = Self.resolveHighestPriority(
@@ -1363,6 +1503,9 @@ final class AudioEngine {
             excluding: deviceUID,
             isAlive: isAliveCheck
         )
+
+        updatePlayback(afterDisconnecting: deviceUID, fallback: fallbackDevice)
+        updateHeadsetPauseMonitoring()
 
         var affectedApps: [AudioApp] = []
         var singleModeTapsToSwitch: [(tap: any ProcessTapControlling, fallbackUID: String)] = []
@@ -1443,16 +1586,19 @@ final class AudioEngine {
             }
         }
 
-        // If the disconnected device was the system default, override to priority fallback
+        // If the disconnected device was the system default, override to priority fallback.
+        // Also when macOS already picked another default: its choice ignores the priority order.
         if wasDefaultOutput {
             reEvaluateOutputDefault(excluding: deviceUID)
         }
     }
 
-    /// Called when a device appears - switches pinned apps back to their preferred device
-    private func handleDeviceConnected(_ deviceUID: String, name deviceName: String) {
+    /// Called when a device appears - switches pinned apps back to their preferred device.
+    /// Internal for the same reason as `handleDeviceDisconnected`.
+    func handleDeviceConnected(_ deviceUID: String, name deviceName: String) {
         // Register newly connected device in priority list
         settingsManager.ensureDeviceInPriority(deviceUID)
+        updateHeadsetPauseMonitoring()
 
         var affectedApps: [AudioApp] = []
         var tapsToSwitch: [any ProcessTapControlling] = []
@@ -1686,6 +1832,11 @@ final class AudioEngine {
 
     /// Called when system default output device changes - switches apps that follow default
     private func handleDefaultDeviceChanged(_ newDefaultUID: String) {
+        if let oldUID = lastSeenDefaultUID ?? lastConfirmedDefaultUID, oldUID != newDefaultUID {
+            previousDefault = (oldUID, Date())
+        }
+        lastSeenDefaultUID = newDefaultUID
+
         // State machine: if we're waiting for macOS to auto-switch after a device connect,
         // check whether this change is the expected auto-switch or user intent.
         if case .pendingAutoSwitch(let pendingUID, let timeoutTask) = outputPriorityState {
