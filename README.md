@@ -1,3 +1,17 @@
+## eLe's personal build
+
+This branch is a personal, unofficial build of [FineTune](https://github.com/ronitsingh10/FineTune) by [Ronit Singh](https://github.com/ronitsingh10), based on version 1.9.0. It adds:
+
+- **Less Bluetooth delay** — App audio is captured separately from the output, so sound stays closer to the picture in videos. Added latency measured on a Bose headset: 302 ms before, 32 ms for apps that follow the system default, about 70 ms for apps routed to a specific device. Applies to a single Bluetooth output, not to multi-device output.
+- **Rename devices** — Give outputs and inputs a friendlier name with the pencil button in edit mode.
+- **Pin apps without launching them** — Add any installed app with the **+** button in edit mode, then set its volume, output, and EQ in advance.
+
+**[Download the personal build](https://github.com/elegarage/FineTune/releases)** (Apple Silicon, macOS 15.4 or later, not notarized by Apple)
+
+> **Note:** Everything below is the original README. Its download button, Homebrew command, and links install or point to the **official** version, which does not include these changes. Updates offered inside the app are official too: installing one replaces this build and erases custom device names.
+
+---
+
 <img src="assets/icon.png" width="170" height="170" alt="FineTune app icon" align="left"/>
 
 <h3>FineTune</h3>
@@ -51,6 +65,7 @@ That's it. Adjust sliders, route audio, and explore EQ from the menu bar.
 ## Features
 
 ### 🎚 Volume Control
+
 - **Per-app volume** — Individual sliders and mute for each application
 - **Per-app volume boost** — 2x / 3x / 4x gain presets
 - **Pinned apps** — Keep apps visible in the menu bar even when they're not playing, so you can configure volume, EQ, and routing in advance. In edit mode, **+** pins any installed app without launching it first
@@ -58,6 +73,7 @@ That's it. Adjust sliders, route audio, and explore EQ from the menu bar.
 - **Scroll-wheel volume** — Hover any slider in the popup, the HUD, or the EQ panel and scroll to adjust.
 
 ### ⌨️ Keyboard
+
 - **Global volume hotkeys** — Bind your own keys to **App Volume Up**, **App Volume Down**, and **App Mute** from Settings → Shortcuts. The "app" is whichever is currently making sound, so volume-down while a YouTube tab plays behind a foreground Terminal turns down YouTube, not the terminal. If nothing is audible, the hotkey falls through to the frontmost app.
 - **Toggle the popup from anywhere** — Bind a hotkey to **Toggle FineTune Popup** and the menu bar opens or closes on demand, including from full-screen apps.
 - **Configurable step size** — Pick **Coarse / Normal / Fine / Extra-Fine** under Settings → Shortcuts → Volume Step. The same setting governs the F10–F12 media keys, the global hotkeys, and the popup's arrow-key navigation.
@@ -65,18 +81,21 @@ That's it. Adjust sliders, route audio, and explore EQ from the menu bar.
 - **Drive the popup with the keyboard** — Once the popup is open, **↑ / ↓** move between rows, **← / →** adjusts the focused row's volume (Shift = 2× step), **M** toggles mute, **Return / Space** activates, **Tab** switches between Output and Input device tabs, **Esc** closes. The focused row autoscrolls to center as you arrow through.
 
 ### 🔀 Audio Routing
+
 - **Multi-device output** — Route audio to multiple devices simultaneously
 - **Audio routing** — Send apps to different outputs or follow system default
 - **Device priority** — Choose which device FineTune switches to when a new device connects; auto-fallback on disconnect
 - **Auto-restore** — When a device reconnects, apps automatically return to it with their volume, routing, and EQ intact
 
 ### 🎛 EQ & Correction
+
 - **10-band EQ** — 20 presets across 5 categories
 - **User EQ presets** — Save, rename, and manage custom EQ configurations per app
 - **AutoEQ headphone correction** — Search thousands of headphone profiles or import your own ParametricEQ.txt files for per-device frequency response correction
 - **Loudness compensation** — Automatic bass and treble correction at low volumes using ISO 226:2023 equal-loudness contours, with real-time level management to keep perceived loudness consistent
 
 ### 🖥 Devices & System
+
 - **Input device control** — Monitor and adjust microphone levels
 - **Alert volume** — Control macOS notification and alert volume from settings
 - **Smart volume backend** — FineTune auto-picks hardware, DDC, or software volume per device. If the hardware slider on a USB DAC or HDMI output doesn't actually control level, force software volume from the device inspector and FineTune remembers the choice for that device
@@ -91,6 +110,7 @@ That's it. Adjust sliders, route audio, and explore EQ from the menu bar.
 - **URL schemes** — Automate volume, mute, device routing, and more from scripts
 
 ### 🎨 Appearance
+
 - **Light or Dark theme** — Settings → General → Theme matches macOS or locks FineTune to Light or Dark. The menu bar popup, every popover, and the volume HUD switch immediately.
 - **Popup density** — Settings → General → Popup Size picks **Compact / Comfortable / Spacious** with a live tile preview. Compact fits more apps on small screens; Spacious gives bigger hit areas for trackpads.
 
@@ -124,7 +144,6 @@ open FineTune.xcodeproj
 FineTune is free and open source, forever. If it made your day a little easier, you can buy me a coffee — but genuinely not expected 🙏
 
 [![Buy me a coffee](https://img.shields.io/badge/Buy_me_a_coffee-FF5E5B?style=for-the-badge&logo=ko-fi&logoColor=white)](https://ko-fi.com/ronitsingh10)
-
 
 ## License
 
