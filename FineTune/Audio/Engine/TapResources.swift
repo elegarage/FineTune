@@ -19,6 +19,8 @@ nonisolated struct TapResources {
     var aggregateDeviceID: AudioObjectID = .unknown
     var deviceProcID: AudioDeviceIOProcID?
     var tapDescription: CATapDescription?
+    /// Set when the tap is captured on its own aggregate (single Bluetooth output).
+    var captureBridge: TapCaptureBridge?
 
     /// Whether these resources are currently active
     var isActive: Bool {
@@ -46,6 +48,10 @@ nonisolated struct TapResources {
             }
         }
         deviceProcID = nil
+
+        // The bridge reads the tap, so it goes before the tap itself
+        captureBridge?.destroy()
+        captureBridge = nil
 
         // Step 3: Destroy aggregate device
         if aggID.isValid {
@@ -83,12 +89,14 @@ nonisolated struct TapResources {
         let capturedTapID = tapID
         let capturedAggregateID = aggregateDeviceID
         let capturedProcID = deviceProcID
+        let capturedBridge = captureBridge
 
         // Clear instance state immediately
         tapID = .unknown
         aggregateDeviceID = .unknown
         deviceProcID = nil
         tapDescription = nil
+        captureBridge = nil
 
         // Dispatch blocking teardown to background
         queue.async {
@@ -103,6 +111,8 @@ nonisolated struct TapResources {
                     Self.logger.error("AudioDeviceDestroyIOProcID failed for aggregate \(capturedAggregateID): OSStatus \(destroyProcErr)")
                 }
             }
+
+            capturedBridge?.destroy()
 
             // Step 3: Destroy aggregate device
             if capturedAggregateID.isValid {

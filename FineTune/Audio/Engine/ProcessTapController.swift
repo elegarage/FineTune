@@ -354,7 +354,8 @@ final class ProcessTapController: ProcessTapControlling {
 
     /// Builds aggregate device description for synchronized multi-device output.
     /// First device is clock source (no drift compensation), others sync to it via drift compensation.
-    private func buildAggregateDescription(outputUIDs: [String], tapUUID: UUID, name: String) -> [String: Any] {
+    /// - Parameter tapUUID: The tap to include, or `nil` when a `TapCaptureBridge` captures it.
+    private func buildAggregateDescription(outputUIDs: [String], tapUUID: UUID?, name: String) -> [String: Any] {
         precondition(!outputUIDs.isEmpty, "Must have at least one output device")
 
         let plan = Self.planAggregate(
@@ -392,7 +393,7 @@ final class ProcessTapController: ProcessTapControlling {
         let isPrimaryBTOutput = audioDeviceID(for: plan.clockDeviceUID)?.isBluetoothDevice() ?? true
         let tapDriftCompensation = !isTapSourceVirtual() && !isPrimaryBTOutput
 
-        return [
+        var description: [String: Any] = [
             kAudioAggregateDeviceNameKey: name,
             kAudioAggregateDeviceUIDKey: UUID().uuidString,
             kAudioAggregateDeviceMainSubDeviceKey: plan.clockDeviceUID,
@@ -402,14 +403,35 @@ final class ProcessTapController: ProcessTapControlling {
             // a single flattened aggregate stays non-stacked so all its channels stay addressable.
             kAudioAggregateDeviceIsStackedKey: plan.isStacked,
             kAudioAggregateDeviceTapAutoStartKey: true,
-            kAudioAggregateDeviceSubDeviceListKey: subDevices,
-            kAudioAggregateDeviceTapListKey: [
+            kAudioAggregateDeviceSubDeviceListKey: subDevices
+        ]
+        if let tapUUID {
+            description[kAudioAggregateDeviceTapListKey] = [
                 [
                     kAudioSubTapDriftCompensationKey: tapDriftCompensation,
                     kAudioSubTapUIDKey: tapUUID.uuidString
                 ]
             ]
-        ]
+        }
+        return description
+    }
+
+    /// Starts a separate capture for a single Bluetooth output, avoiding the delay the HAL adds
+    /// when tap and output share an aggregate (see `TapCaptureBridge`).
+    /// Returns `nil` for any other output, or on failure: the caller then uses the shared aggregate.
+    private func makeCaptureBridge(outputUIDs: [String], tapID: AudioObjectID, tapUUID: UUID, name: String) -> TapCaptureBridge? {
+        guard outputUIDs.count == 1,
+              let deviceID = audioDeviceID(for: outputUIDs[0]),
+              deviceID.isBluetoothDevice(),
+              deviceID.streamCount(scope: kAudioObjectPropertyScopeInput) == 0,
+              deviceID.streamCount(scope: kAudioObjectPropertyScopeOutput) == 1 else { return nil }
+        do {
+            let sampleRate = try deviceID.readNominalSampleRate()
+            return try TapCaptureBridge(tapID: tapID, tapUUID: tapUUID, sampleRate: sampleRate, name: "\(name)-capture", queue: queue)
+        } catch {
+            logger.warning("Separate capture unavailable, using the shared aggregate: \(String(describing: error))")
+            return nil
+        }
     }
 
     private func isTapSourceVirtual() -> Bool {
@@ -599,9 +621,16 @@ final class ProcessTapController: ProcessTapControlling {
 
         // Build multi-device aggregate description
         // First device is clock source, others have drift compensation for sync
+        let captureBridge = makeCaptureBridge(
+            outputUIDs: targetDeviceUIDs,
+            tapID: tapID,
+            tapUUID: tapDesc.uuid,
+            name: "FineTune-\(app.id)"
+        )
+        primaryResources.captureBridge = captureBridge
         let description = buildAggregateDescription(
             outputUIDs: targetDeviceUIDs,
-            tapUUID: tapDesc.uuid,
+            tapUUID: captureBridge == nil ? tapDesc.uuid : nil,
             name: "FineTune-\(app.id)"
         )
 
@@ -669,7 +698,7 @@ final class ProcessTapController: ProcessTapControlling {
                 }
                 return
             }
-            self.processAudioCallback(inInputData, to: outOutputData, callbackID: activateCallbackID)
+            self.processAudioCallback(Self.tapInput(inInputData, bridge: captureBridge, output: outOutputData), to: outOutputData, callbackID: activateCallbackID)
         }
         guard err == noErr else {
             cleanupPartialActivation()
@@ -974,9 +1003,16 @@ final class ProcessTapController: ProcessTapControlling {
         logger.debug("[CROSSFADE] Created secondary tap #\(tapID)")
 
         // Build multi-device aggregate description using helper
+        let captureBridge = makeCaptureBridge(
+            outputUIDs: outputUIDs,
+            tapID: tapID,
+            tapUUID: tapDesc.uuid,
+            name: "FineTune-\(app.id)-secondary"
+        )
+        secondaryResources.captureBridge = captureBridge
         let description = buildAggregateDescription(
             outputUIDs: outputUIDs,
-            tapUUID: tapDesc.uuid,
+            tapUUID: captureBridge == nil ? tapDesc.uuid : nil,
             name: "FineTune-\(app.id)-secondary"
         )
 
@@ -1046,7 +1082,7 @@ final class ProcessTapController: ProcessTapControlling {
                 }
                 return
             }
-            self.processAudioCallback(inInputData, to: outOutputData, callbackID: secondaryCallbackID)
+            self.processAudioCallback(Self.tapInput(inInputData, bridge: captureBridge, output: outOutputData), to: outOutputData, callbackID: secondaryCallbackID)
         }
         guard err == noErr else {
             secondaryResources.destroy()
@@ -1188,9 +1224,16 @@ final class ProcessTapController: ProcessTapControlling {
         newResources.tapID = tapID
 
         // Build multi-device aggregate description using helper
+        let captureBridge = makeCaptureBridge(
+            outputUIDs: outputUIDs,
+            tapID: tapID,
+            tapUUID: newTapDesc.uuid,
+            name: "FineTune-\(app.id)"
+        )
+        newResources.captureBridge = captureBridge
         let description = buildAggregateDescription(
             outputUIDs: outputUIDs,
-            tapUUID: newTapDesc.uuid,
+            tapUUID: captureBridge == nil ? newTapDesc.uuid : nil,
             name: "FineTune-\(app.id)"
         )
 
@@ -1221,7 +1264,7 @@ final class ProcessTapController: ProcessTapControlling {
                 }
                 return
             }
-            self.processAudioCallback(inInputData, to: outOutputData, callbackID: switchCallbackID)
+            self.processAudioCallback(Self.tapInput(inInputData, bridge: captureBridge, output: outOutputData), to: outOutputData, callbackID: switchCallbackID)
         }
         guard err == noErr else {
             newResources.destroy()
@@ -1469,6 +1512,19 @@ final class ProcessTapController: ProcessTapControlling {
             let writtenSampleCount = frameCount * outputChannels
             SoftLimiter.processBuffer(outputSamples, sampleCount: writtenSampleCount)
         }
+    }
+
+    /// The buffers holding the tap's audio: the IOProc's own input, or the bridge's when the tap is
+    /// captured separately. RT-safe.
+    nonisolated private static func tapInput(
+        _ input: UnsafePointer<AudioBufferList>,
+        bridge: TapCaptureBridge?,
+        output: UnsafeMutablePointer<AudioBufferList>
+    ) -> UnsafePointer<AudioBufferList> {
+        guard let bridge else { return input }
+        let buffer = output.pointee.mBuffers
+        let bytesPerFrame = max(1, Int(buffer.mNumberChannels)) * MemoryLayout<Float>.size
+        return bridge.pull(frames: Int(buffer.mDataByteSize) / bytesPerFrame)
     }
 
     // MARK: - RT-Safe Audio Callback (DO NOT MODIFY WITHOUT RT-SAFETY REVIEW)
