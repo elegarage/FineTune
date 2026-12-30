@@ -5,6 +5,7 @@ This branch is a personal, unofficial build of [FineTune](https://github.com/ron
 - **Less Bluetooth delay** — App audio is captured separately from the output, so sound stays closer to the picture in videos. Added latency measured on a Bose headset: 302 ms before, 32 ms for apps that follow the system default, about 70 ms for apps routed to a specific device. Applies to a single Bluetooth output, not to multi-device output.
 - **Rename devices** — Give outputs and inputs a friendlier name with the pencil button in edit mode.
 - **Pin apps without launching them** — Add any installed app with the **+** button in edit mode, then set its volume, output, and EQ in advance.
+- **Keep Apple Music playing on the remaining Bluetooth output** — With two Bluetooth outputs connected, switching one off no longer stops the music: it carries on with the other one. When the last one disconnects, Music pauses instead of moving to the Mac speakers. Apple Music only. While Music plays on another Bluetooth output, the headphones' own pause button is ignored.
 
 **[Download the personal build](https://github.com/elegarage/FineTune/releases)** (Apple Silicon, macOS 15.4 or later, not notarized by Apple)
 
